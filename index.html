@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="hy">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Թիվը → Հայերեն տեքստ</title>
+  <style>
+:root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+body { margin: 0; padding: 24px; background: #0b0f14; color: #e9eef5; }
+.card {
+  max-width: 760px; margin: 0 auto; padding: 18px 18px 16px;
+  background: #121826; border: 1px solid #243047; border-radius: 14px;
+}
+h1 { margin: 0 0 14px; font-size: 22px; }
+.label { display:block; margin: 12px 0 6px; color: #b9c3d6; }
+.input {
+  width: 100%; box-sizing: border-box; padding: 10px 12px;
+  border-radius: 10px; border: 1px solid #2a3852;
+  background: #0e1420; color: #e9eef5; font-size: 16px;
+}
+.row { display:flex; gap:10px; align-items:center; margin: 12px 0 2px; color:#d6deea; }
+.output-wrap { display:flex; gap:10px; align-items:stretch; }
+.output {
+  flex: 1; min-height: 88px; resize: vertical;
+  padding: 10px 12px; border-radius: 10px; border: 1px solid #2a3852;
+  background: #0e1420; color: #e9eef5; font-size: 16px;
+}
+.btn {
+  width: 120px; border-radius: 10px; border: 1px solid #2a3852;
+  background: #1a2436; color: #e9eef5; cursor: pointer;
+}
+.btn:hover { filter: brightness(1.1); }
+.error { min-height: 1.2em; color: #ff8b8b; margin: 10px 0 0; }
+.hint { color: #93a3bd; margin: 10px 0 0; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>🔢 Թիվը → Հայերեն տեքստ</h1>
+
+    <label class="label">Մուտքագրեք / Փակցրեք թվերի սյունակ (յուրաքանչյուր տող՝ մեկ թիվ)</label>
+    <textarea id="nums" class="output" placeholder="օր.
+123
+45.67
+1000
+1200456" style="min-height:140px;"></textarea>
+
+    <label class="row">
+      <input id="currency" type="checkbox" checked />
+      <span>Արժույթ (դրամ/լումա)</span>
+    </label>
+
+    <label class="label">Կամ վերբեռնեք Excel (.xlsx)՝ առաջին թերթ, սյունակ A</label>
+    <input id="file" type="file" accept=".xlsx" />
+
+    <label class="label">Արդյունք (յուրաքանչյուր տող՝ մեկ արդյունք)</label>
+    <div class="output-wrap">
+      <textarea id="out" class="output" readonly></textarea>
+      <button id="copy" class="btn" type="button">Պատճենել</button>
+    </div>
+
+    <p id="err" class="error"></p>
+    <p class="hint">
+      Excel-ից copy անելիս սովորաբար տողերը ավտոմատ դառնում են առանձին տողեր այստեղ։
+    </p>
+  </main>
+
+<script>
+  // ---------------- Armenian number-to-words engine (port of app.py) ----------------
+
+  const ONES = ["զրո", "մեկ", "երկու", "երեք", "չորս", "հինգ", "վեց", "յոթ", "ութ", "ինը"];
+  const TEENS = ["տասը", "տասնմեկ", "տասներկու", "տասներեք", "տասնչորս",
+                 "տասնհինգ", "տասնվեց", "տասնյոթ", "տասնութ", "տասնինը"];
+  const TENS = ["", "", "քսան", "երեսուն", "քառասուն", "հիսուն",
+                "վաթսուն", "յոթանասուն", "ութսուն", "իննսուն"];
+  const SCALES = [
+    [10n ** 12n, "տրիլիոն"],
+    [10n ** 9n, "միլիարդ"],
+    [10n ** 6n, "միլիոն"],
+    [10n ** 3n, "հազար"],
+  ];
+  const BAD_NUMBER = "Սխալ թիվ է։ Օրինակ՝ 123, 123.45 կամ -10.5";
+  const PRECISION = 28; // Python Decimal's default number of significant digits
+
+  function under1000(n) {
+    if (n < 10) return ONES[n];
+    if (n < 20) return TEENS[n - 10];
+    if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? ONES[n % 10] : "");
+    const h = Math.floor(n / 100), rem = n % 100;
+    const head = h === 1 ? "հարյուր" : ONES[h] + " հարյուր";
+    return rem ? head + " " + under1000(rem) : head;
+  }
+
+  function intToArmenian(n) { // n: non-negative BigInt
+    if (n === 0n) return ONES[0];
+    const parts = [];
+    for (const [value, name] of SCALES) {
+      if (n >= value) {
+        const group = n / value;
+        n %= value;
+        parts.push(value === 1000n && group === 1n ? name : intToArmenian(group) + " " + name);
+      }
+    }
+    if (n > 0n) parts.push(under1000(Number(n)));
+    return parts.join(" ");
+  }
+
+  // Python's idea of whitespace, so trimming matches str.strip()
+  const WS = "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
+  const WS_ENDS = new RegExp("^" + WS + "|" + WS + "$", "g");
+  const strip = s => s.replace(WS_ENDS, "");
+
+  // Exact decimal: value = coef * 10^exp. No floating point, so no rounding surprises.
+  function parseDecimal(text) {
+    const s = strip(strip(text).replaceAll(" ", "").replaceAll(",", ".")).replaceAll("_", "");
+    const m = /^([+-]?)(?=\d|\.\d)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(s);
+    if (!m) throw new Error(BAD_NUMBER);
+    const frac = m[3] || "";
+    const exp = Number(m[4] || 0) - frac.length;
+    if (Math.abs(exp) > 5000) throw new Error(BAD_NUMBER);
+    return { neg: m[1] === "-", coef: BigInt(m[2] + frac), exp };
+  }
+
+  function numberToArmenian(x, asCurrency, major = "դրամ", minor = "լումա") {
+    let { neg, coef, exp } = parseDecimal(x);
+    const sign = neg ? "մինուս " : "";
+
+    if (asCurrency) {
+      // Round half up to 2 decimals
+      let cents;
+      if (exp >= -2) cents = coef * 10n ** BigInt(exp + 2);
+      else {
+        const div = 10n ** BigInt(-exp - 2);
+        cents = (coef + div / 2n) / div;
+      }
+      if (cents.toString().length > PRECISION) throw new Error("[<class 'decimal.InvalidOperation'>]");
+      const whole = intToArmenian(cents / 100n) + " " + major;
+      const frac = Number(cents % 100n);
+      return sign + whole + (frac ? " և " + under1000(frac) + " " + minor : "");
+    }
+
+    // Python keeps 28 significant digits here (round half to even)
+    const extra = coef.toString().length - PRECISION;
+    if (extra > 0) {
+      const div = 10n ** BigInt(extra), rem = coef % div, half = div / 2n;
+      coef /= div;
+      if (rem > half || (rem === half && coef % 2n === 1n)) coef += 1n;
+      exp += extra;
+      if (coef.toString().length > PRECISION) { coef /= 10n; exp += 1; }
+    }
+
+    // Write out in full, then read the digits after "կետ" one by one
+    let s;
+    if (exp >= 0) s = (coef * 10n ** BigInt(exp)).toString();
+    else {
+      const d = coef.toString().padStart(-exp + 1, "0");
+      s = d.slice(0, exp) + "." + d.slice(exp);
+    }
+    // Only trim zeros after the decimal point (keep 100 as 100)
+    if (s.includes(".")) s = s.replace(/0+$/, "").replace(/\.$/, "");
+    if (!s.includes(".")) return sign + intToArmenian(BigInt(s));
+    const [w, f] = s.split(".");
+    return sign + intToArmenian(BigInt(w || "0")) + " կետ " + [...f].map(c => ONES[c]).join(" ");
+  }
+
+  function convertValues(values, asCurrency) {
+    return values.map(v => {
+      try { return numberToArmenian(v, asCurrency); }
+      catch (e) { return `[ՍԽԱԼ] ${v} → ${e.message}`; }
+    }).join("\n");
+  }
+
+  // One value per line; if several columns were pasted, keep only the first cell
+  function parsePastedColumn(text) {
+    return text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)
+      .map(line => strip(strip(line).split("\t")[0]))
+      .filter(Boolean);
+  }
+
+  // ---------------- Minimal .xlsx reader (first sheet, column A) ----------------
+
+  async function unzip(buffer) {
+    const dv = new DataView(buffer), bytes = new Uint8Array(buffer);
+    let end = bytes.length - 22;
+    while (end >= 0 && dv.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) throw new Error("File is not a zip file");
+    const entries = new Map();
+    let p = dv.getUint32(end + 16, true);
+    for (let i = dv.getUint16(end + 10, true); i > 0; i--) {
+      const nameLen = dv.getUint16(p + 28, true);
+      const name = new TextDecoder().decode(bytes.subarray(p + 46, p + 46 + nameLen));
+      entries.set(name.toLowerCase(), {
+        method: dv.getUint16(p + 10, true),
+        size: dv.getUint32(p + 20, true),
+        at: dv.getUint32(p + 42, true),
+      });
+      p += 46 + nameLen + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+    }
+    return async function readXml(name) {
+      const e = entries.get(name.toLowerCase());
+      if (!e) return null;
+      const start = e.at + 30 + dv.getUint16(e.at + 26, true) + dv.getUint16(e.at + 28, true);
+      let body = new Blob([bytes.subarray(start, start + e.size)]).stream();
+      if (e.method === 8) body = body.pipeThrough(new DecompressionStream("deflate-raw"));
+      const xml = await new Response(body).text();
+      return new DOMParser().parseFromString(xml, "application/xml");
+    };
+  }
+
+  const tags = (node, name) => [...node.getElementsByTagNameNS("*", name)];
+  const kids = (node, name) => [...node.children].filter(c => c.localName === name);
+
+  function richText(node) { // plain or formatted text, without phonetic hints
+    return kids(node, "t").concat(kids(node, "r").flatMap(r => kids(r, "t")))
+      .map(t => t.textContent).join("");
+  }
+
+  function isDateFormat(id, custom) {
+    if (!custom.has(id)) return (id >= 14 && id <= 22) || (id >= 45 && id <= 47);
+    const f = custom.get(id).split(";")[0]
+      .replace(/"[^"]*"|\\.|_.|\[(?!hh?\]|mm?\]|ss?\])[^\]]*\]/gi, "");
+    return /[dmhys]/i.test(f);
+  }
+
+  function dateText(serial, date1904) {
+    const pad = n => String(n).padStart(2, "0");
+    if (!date1904 && serial >= 1 && serial < 60) serial += 1; // Excel's 1900 leap-year quirk
+    const d = new Date(Math.round((serial - (date1904 ? 24107 : 25569)) * 86400) * 1000);
+    const time = [d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()].map(pad).join(":");
+    if (serial >= 0 && serial < 1) return time;
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${time}`;
+  }
+
+  async function readColumnA(file) {
+    const readXml = await unzip(await file.arrayBuffer());
+    const book = await readXml("xl/workbook.xml");
+    const rels = await readXml("xl/_rels/workbook.xml.rels");
+    if (!book || !rels) throw new Error("Սխալ");
+
+    const relById = new Map(tags(rels, "Relationship").map(r => [r.getAttribute("Id"), r]));
+    const relOf = s => relById.get([...s.attributes].find(a => a.localName === "id" && a.prefix)?.value);
+    const sheetRel = tags(book, "sheet").map(relOf)
+      .find(r => r && r.getAttribute("Type").endsWith("/worksheet"));
+    if (!sheetRel) throw new Error("Սխալ");
+    const target = sheetRel.getAttribute("Target");
+    const sheet = await readXml(target.startsWith("/") ? target.slice(1) : "xl/" + target);
+    if (!sheet) throw new Error("Սխալ");
+
+    const stringsXml = await readXml("xl/sharedStrings.xml");
+    const strings = stringsXml ? tags(stringsXml, "si").map(richText) : [];
+
+    const styles = await readXml("xl/styles.xml");
+    const custom = new Map(), cellFormats = [];
+    if (styles) {
+      for (const f of tags(styles, "numFmts").flatMap(n => kids(n, "numFmt")))
+        custom.set(Number(f.getAttribute("numFmtId")), f.getAttribute("formatCode"));
+      for (const xf of tags(styles, "cellXfs").flatMap(n => kids(n, "xf")))
+        cellFormats.push(Number(xf.getAttribute("numFmtId")));
+    }
+    const date1904 = ["1", "true"].includes(tags(book, "workbookPr")[0]?.getAttribute("date1904"));
+
+    const values = [];
+    for (const row of tags(sheet, "row")) {
+      const cell = kids(row, "c").find((c, i) => {
+        const ref = c.getAttribute("r");
+        return ref ? /^A\d+$/.test(ref) : i === 0;
+      });
+      if (!cell) continue;
+      const type = cell.getAttribute("t") || "n";
+      const raw = kids(cell, "v")[0]?.textContent;
+      let v;
+      if (type === "inlineStr") v = kids(cell, "is").map(richText).join("");
+      else if (raw === undefined || raw === "") continue;
+      else if (type === "s") v = strings[Number(raw)] ?? "";
+      else if (type === "b") v = raw === "1" ? "True" : "False";
+      else if (type !== "n") v = raw;
+      else if (isDateFormat(cellFormats[Number(cell.getAttribute("s") || 0)] ?? 0, custom)) v = dateText(Number(raw), date1904);
+      else if (/[.e]/i.test(raw)) { // decimal number, written the way Python writes it
+        const n = Number(raw);
+        v = Number.isInteger(n) && Math.abs(n) < 1e16 ? n + ".0" : String(n);
+      }
+      else v = raw;
+      v = strip(v);
+      if (v) values.push(v);
+    }
+    return values;
+  }
+
+  // ---------------- Page ----------------
+
+  const nums = document.getElementById("nums");
+  const currency = document.getElementById("currency");
+  const out = document.getElementById("out");
+  const err = document.getElementById("err");
+  const copyBtn = document.getElementById("copy");
+  const fileInput = document.getElementById("file");
+
+  let timer = null;
+
+  function convertBulk() {
+    err.textContent = "";
+    out.value = convertValues(parsePastedColumn(nums.value), currency.checked);
+  }
+
+  function scheduleConvert() {
+    clearTimeout(timer);
+    timer = setTimeout(convertBulk, 200);
+  }
+
+  nums.addEventListener("input", scheduleConvert);
+  currency.addEventListener("change", convertBulk);
+
+  fileInput.addEventListener("change", async () => {
+    err.textContent = "";
+    out.value = "";
+
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+
+    try {
+      if (!f.name.toLowerCase().endsWith(".xlsx")) throw new Error("Խնդրում եմ վերբեռնել .xlsx Excel ֆայլ");
+      out.value = convertValues(await readColumnA(f), currency.checked);
+    } catch (e) {
+      err.textContent = e.message;
+    }
+  });
+
+  copyBtn.addEventListener("click", async () => {
+    if (!out.value) return;
+    try {
+      await navigator.clipboard.writeText(out.value);
+    } catch { // some browsers block this for local files
+      out.select();
+      document.execCommand("copy");
+    }
+    err.textContent = "Պատճենվեց 📋";
+    setTimeout(() => (err.textContent = ""), 1200);
+  });
+</script>
+</body>
+</html>
+
